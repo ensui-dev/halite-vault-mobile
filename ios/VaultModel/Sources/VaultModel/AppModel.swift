@@ -46,8 +46,11 @@ public final class AppModel {
     private var unrecordedBackupOf: [AccountInfo]?
     /// The first backup is due and should be asked for now.
     public var requiredBackupDue: Bool { backupNeed == .first && !backupMadeUnrecorded }
-    /// Accounts shows the backup-gap line ("changes not in your backup").
-    public var backupGapShown: Bool { backupNeed == .stale && unrecordedBackupOf == nil }
+    /// Accounts shows the backup-gap line ("changes not in your backup"): for a later backup, and
+    /// for a first one whose gate this session passed (§6: back on any change, both alike).
+    public var backupGapShown: Bool {
+        (backupNeed == .stale || (backupNeed == .first && backupMadeUnrecorded)) && unrecordedBackupOf == nil
+    }
     /// Accounts in the vault (the list may be filtered by the search).
     public private(set) var accountCount = 0
     /// The last lock was the 1-minute auto-lock (the lock screen says so).

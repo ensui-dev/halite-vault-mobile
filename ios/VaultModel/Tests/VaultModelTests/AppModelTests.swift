@@ -480,11 +480,15 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(m.lastBackupAt)
         XCTAssertEqual(m.backupNeed, .first)
         XCTAssertFalse(m.backupGapShown)
-        // Done reaches Accounts, and the gate stays passed until lock, even after a change.
+        // Done reaches Accounts, and the gate stays passed until lock, even after a change; the
+        // gap line comes back on that change, counting by the recorded state (none backed up).
         XCTAssertFalse(m.requiredBackupDue)
         m.addLink(Data(bank.utf8))
         m.tick()
         XCTAssertFalse(m.requiredBackupDue)
+        XCTAssertEqual(m.backupNeed, .first)
+        XCTAssertTrue(m.backupGapShown)
+        XCTAssertEqual(Backup.staleSentence(notBackedUp: m.notBackedUp), "2 accounts aren't in your backup yet.")
         // After lock and unlock, or on the next launch, it asks again.
         m.lock()
         await m.unlock()
