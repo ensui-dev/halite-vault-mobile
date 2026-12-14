@@ -1,4 +1,5 @@
 import Foundation
+import os
 import HaliteCore
 import Observation
 
@@ -36,6 +37,17 @@ public final class AppModel {
     public private(set) var notBackedUp = 0
     /// When the last backup was saved or restored from (Settings → Back up now); nil = never.
     public private(set) var lastBackupAt: Date?
+    /// A backup file left the app in this unlocked session though the vault couldn't record it
+    /// (§6, ux/mobile e8c0f47). In memory only, nothing written; Settings keeps the recorded state.
+    /// The first-backup gate stays passed until lock (no loop on a full disk) ...
+    private var backupMadeUnrecorded = false
+    /// ... and Accounts' backup-gap line stays hidden while the accounts are the ones backed up:
+    /// it comes back once they change (add, edit, delete) or on lock.
+    private var unrecordedBackupOf: [AccountInfo]?
+    /// The first backup is due and should be asked for now.
+    public var requiredBackupDue: Bool { backupNeed == .first && !backupMadeUnrecorded }
+    /// Accounts shows the backup-gap line ("changes not in your backup").
+    public var backupGapShown: Bool { backupNeed == .stale && unrecordedBackupOf == nil }
     /// Accounts in the vault (the list may be filtered by the search).
     public private(set) var accountCount = 0
     /// The last lock was the 1-minute auto-lock (the lock screen says so).
@@ -104,6 +116,7 @@ public final class AppModel {
             let shown = query.isEmpty ? all : try v.accounts(query: query)
             if accounts != shown { accounts = shown }
             if accountCount != all.count { accountCount = all.count }
+            if let backedUp = unrecordedBackupOf, backedUp != all { unrecordedBackupOf = nil }
             syncAutoFill(AutoFillEntry.entries(all))
             codes = current
             if backupNeed != need { backupNeed = need }
@@ -138,6 +151,8 @@ public final class AppModel {
         vault = v
         phase = .unlocked
         status = nil
+        backupMadeUnrecorded = false
+        unrecordedBackupOf = nil
         lockedAfterAway = false
         autoUnlockDue = false
         query = ""
@@ -416,11 +431,22 @@ public final class AppModel {
         }.value
     }
 
-    /// The backup file is safely saved.
-    public func backupDone() {
-        try? vault?.backupDone()
+    /// The backup file is saved: the vault records it. False if it couldn't (§6, ux/mobile
+    /// 8914afd): the file is still good, and Last backup and the reminder keep their old state.
+    @discardableResult
+    public func backupDone() -> Bool {
+        do {
+            try vault?.backupDone()
+        } catch {
+            Logger(subsystem: "sh.halite.vault", category: "storage").debug("backup not recorded: \(errorKind(error), privacy: .public)")
+            backupMadeUnrecorded = true
+            unrecordedBackupOf = try? vault?.accounts(query: "")
+            refresh()
+            return false
+        }
         backedUpNow()
         refresh()
+        return true
     }
 
     /// A backup file was chosen for Restore: the wrong-passphrase count starts again.
@@ -576,10 +602,27 @@ func isWrongPassphrase(_ error: Error) -> Bool {
     return false
 }
 
+/// vault.md (ux/mobile a50fd5b): reading or writing the vault's files failed. No cause, no code;
+/// the core's text never reaches the screen.
+public enum StorageFailure {
+    public static let text = "Halite Vault couldn't read or save your accounts. Try again, and if it keeps failing, check that this iPhone has free space and restart it."
+}
+
 /// The text to show for an error: the core's own sentences, ours, or the system's.
 public func describe(_ error: Error) -> String {
+    if case .Io? = error as? CoreError {
+        // Only that it happened: the core's text may carry the system's (paths, codes).
+        Logger(subsystem: "sh.halite.vault", category: "storage").debug("vault storage failed (Io)")
+        return StorageFailure.text
+    }
     if error is CoreError, let message = coreMessage(error) { return message }
     return (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+}
+
+/// An error's kind for the debug log, never its text: the case for core errors, else the type.
+func errorKind(_ error: Error) -> String {
+    if error is CoreError, let label = Mirror(reflecting: error).children.first?.label { return "CoreError.\(label)" }
+    return String(describing: type(of: error))
 }
 
 /// The sentence a core error carries. UniFFI's Swift errors describe themselves as

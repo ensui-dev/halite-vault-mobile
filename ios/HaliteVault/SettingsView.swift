@@ -121,7 +121,7 @@ struct SettingsView: View {
                 }
                 row("Restore from backup file", detail: "Adds the accounts from a backup file.") { restoring = true }
             } footer: {
-                PasscodeWarning(text: "Removing this iPhone's passcode deletes the key to your accounts. Before you remove it, check that your backup file is up to date and that you know its passphrase.")
+                WarningLine(text: "Removing this iPhone's passcode deletes the key to your accounts. Before you remove it, check that your backup file is up to date and that you know its passphrase.")
                     .padding(.top, 8)
             }
             Section {

@@ -40,6 +40,13 @@ extension AppModel {
     @MainActor static func forApp() -> AppModel {
         #if DEBUG
         if let demo = DemoVault.model() { return demo }
+        // VaultFlowUITests.testC: recording the first backup fails, as on a full disk (the
+        // vault's "backup made" marker can't be written where a folder takes its place).
+        if ProcessInfo.processInfo.environment["HALITE_UI_TEST_BACKUP_NOT_RECORDED"] != nil {
+            try? FileManager.default.createDirectory(
+                at: VaultFolder.location().appendingPathComponent(".backup-made", isDirectory: true),
+                withIntermediateDirectories: true)
+        }
         #endif
         return AppModel(
             store: CoreStore(dir: VaultFolder.location().path),

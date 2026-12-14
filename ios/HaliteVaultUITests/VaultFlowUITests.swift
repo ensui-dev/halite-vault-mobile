@@ -239,6 +239,73 @@ final class VaultFlowUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5), "Settings opens on the first tap")
     }
 
+    /// vault.md §6: the backup file is saved but the vault can't record it (the app fakes a full
+    /// disk for this test). The outcome warns, Done reaches Accounts with no loop back to the
+    /// required backup, Settings keeps "No backup yet", and after lock and unlock it asks again.
+    func testC_ABackupTheVaultCouldntRecord() {
+        let app = XCUIApplication()
+        app.launchEnvironment["HALITE_UI_TEST_BACKUP_NOT_RECORDED"] = "1"
+        app.launch()
+        let setUp = app.buttons["Get started"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 5), "a fresh install starts at Welcome")
+        setUp.tap()
+        XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 30))
+        app.buttons["Add account"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Enter a setup key"].waitForExistence(timeout: 5))
+        app.buttons["Enter a setup key"].tap()
+        app.textFields["Service"].tap()
+        app.textFields["Service"].typeText("GitHub")
+        app.textFields["Account"].tap()
+        app.textFields["Account"].typeText("me@example.net")
+        app.textFields["Setup key"].tap()
+        app.textFields["Setup key"].typeText("jbsw y3dp ehpk 3pxp")
+        app.navigationBars["Enter a setup key"].buttons["Add"].tap()
+
+        XCTAssertTrue(app.navigationBars["Back up your accounts"].waitForExistence(timeout: 10), "the first backup is required")
+        app.secureTextFields["Passphrase"].tap()
+        app.secureTextFields["Passphrase"].typeText("correct horse")
+        app.secureTextFields["Passphrase again"].tap()
+        app.secureTextFields["Passphrase again"].typeText("correct horse")
+        let saved = app.switches["I've saved it"].firstMatch
+        app.staticTexts["Halite Vault can't recover this passphrase. Keep it somewhere safe."].firstMatch.swipeUp()
+        Thread.sleep(forTimeInterval: 1)
+        saved.tap()
+        app.buttons["Save to a file"].tap()
+        let panelSave = app.buttons["Save"].firstMatch
+        XCTAssertTrue(panelSave.waitForExistence(timeout: 30), "the save panel opens")
+        panelSave.tap()
+        let replace = app.buttons["Replace"].firstMatch
+        if replace.waitForExistence(timeout: 3) { replace.tap() }
+
+        // The outcome as it is, with the warning under the detail line.
+        XCTAssertTrue(app.staticTexts["Backup saved"].waitForExistence(timeout: 15))
+        let warning = app.descendants(matching: .any)["backup-not-recorded"].firstMatch
+        XCTAssertTrue(warning.exists, "the warning line")
+        XCTAssertTrue(warning.label.hasSuffix("check that this iPhone has free space and restart it."), warning.label)
+        XCTAssertTrue(warning.label.contains("Halite Vault couldn") && warning.label.contains("t record it"), warning.label)
+        XCTAssertFalse(app.buttons["Try again"].exists)
+        snapshot("5c-not-recorded")
+        app.buttons["Done"].tap()
+
+        // Done reaches Accounts, and the required backup doesn't come straight back.
+        XCTAssertTrue(app.staticTexts["GitHub"].waitForExistence(timeout: 5), "Accounts")
+        sleep(2)
+        XCTAssertFalse(app.navigationBars["Back up your accounts"].exists, "no loop back to the required backup")
+        // Settings keeps the recorded state.
+        openSettings(app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'No backup yet'")).firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // After lock and unlock, the required backup asks again.
+        XCTAssertTrue(app.navigationBars["Accounts"].waitForExistence(timeout: 5))
+        app.navigationBars["Accounts"].buttons["More"].tap()
+        app.buttons["Lock now"].tap()
+        XCTAssertTrue(app.buttons["Unlock"].waitForExistence(timeout: 5))
+        app.buttons["Unlock"].tap()
+        matchFace()
+        XCTAssertTrue(app.navigationBars["Back up your accounts"].waitForExistence(timeout: 30), "asked again after unlock")
+    }
+
     /// The backup file the first test saved, in the system picker.
     /// Scrolls the list until `element` can be tapped, as a person would, then lets it settle
     /// (a tap during a scroll only stops the scroll).
