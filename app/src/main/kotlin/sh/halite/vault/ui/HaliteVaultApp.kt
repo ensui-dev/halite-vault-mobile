@@ -49,6 +49,7 @@ import androidx.compose.material3.SegmentedButton
 import sh.halite.ui.HaliteIcons
 import sh.halite.vault.Countdown
 import sh.halite.vault.SetupKey
+import sh.halite.vault.shown
 import sh.halite.ui.licences.HaliteLicences
 import sh.halite.ui.licences.LicenceText
 import sh.halite.ui.licences.LicencesList
@@ -535,13 +536,13 @@ private fun RestoreScreen(vm: VaultHost, merging: Boolean = false, onDone: () ->
                     scope.launch {
                         val read = vm.model.readBackup(file!!, passphrase.toByteArray())
                         // The core's sentences, as written ("That passphrase doesn't open this backup.", …).
-                        read.onFailure { error = it.message; showHint = hint.failed(it) }
+                        read.onFailure { error = shown(it); showHint = hint.failed(it) }
                         read.onSuccess { count ->
                             passphrase = ""
                             if (merging) {
                                 vm.model.mergeRestored()
                                     .onSuccess { merged = it.sentence() }
-                                    .onFailure { error = it.message }
+                                    .onFailure { error = shown(it) }
                             } else {
                                 vm.model.restore(count)
                             }
@@ -1351,7 +1352,7 @@ private fun CameraScanner(vm: VaultHost, camera: Boolean, onBack: () -> Unit, on
                         val scan = result.getOrNull()
                         val show = scan?.let { notice.frame(it, android.os.SystemClock.elapsedRealtime()) } ?: false
                         main.post {
-                            result.onFailure { e -> error = e.message }
+                            result.onFailure { e -> error = shown(e) }
                             notASetupCode = show
                             if (scan is sh.halite.vault.Scan.Added) onDone()
                         }
@@ -1656,7 +1657,7 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
         scope.launch {
             val made = vm.model.backup(pass.toByteArray())
             working = false
-            made.onFailure { error = it.message }.onSuccess { file = it; then(it) }
+            made.onFailure { error = shown(it) }.onSuccess { file = it; then(it) }
         }
     }
 
@@ -1872,7 +1873,7 @@ private fun CheckBackupScreen(vm: VaultHost, onBackup: () -> Unit, onDone: () ->
                     scope.launch {
                         vm.model.checkBackup(file!!, passphrase.toByteArray())
                             .onSuccess { passphrase = ""; result = it }
-                            .onFailure { error = it.message; showHint = hint.failed(it) }
+                            .onFailure { error = shown(it); showHint = hint.failed(it) }
                         working = false
                     }
                 },

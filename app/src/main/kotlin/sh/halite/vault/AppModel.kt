@@ -162,16 +162,17 @@ class AppModel(
      * sentence (vault.md §2: no system error text is ever shown; the details go to the log).
      */
     private fun failed(e: Throwable, unexpected: String?) {
-        val shown = unexpected != null && e !is CoreException && e !is CancelledException &&
+        val ours = unexpected != null && e !is CoreException && e !is CancelledException &&
             e !is NoScreenLockException && e !is KeyInvalidatedException && e !is NoKeyException
-        if (shown) log(if (unexpected == UNLOCK_FAILED) "Unlock failed" else "Setting up the key failed", e)
+        if (ours) log(if (unexpected == UNLOCK_FAILED) "Unlock failed" else "Setting up the key failed", e)
+        if (e is CoreException) noted(e)
         _state.update {
             when (e) {
                 is CancelledException -> it.copy(busy = false, status = null)
                 is NoScreenLockException -> it.copy(busy = false, status = null, noScreenLock = true)
                 // The key-lost screen says why in pattern 17's words; nothing carries on to Restore.
                 is KeyInvalidatedException, is NoKeyException -> it.copy(busy = false, phase = Phase.KEY_LOST, status = null)
-                else -> it.copy(busy = false, status = if (shown) unexpected else e.message ?: e.toString())
+                else -> it.copy(busy = false, status = if (ours) unexpected else shown(e) ?: e.toString())
             }
         }
     }
@@ -285,7 +286,7 @@ class AppModel(
         _state.update { it.copy(highlighted = setOf(id)) }
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     } finally {
         link.fill(0)
     }
@@ -300,7 +301,7 @@ class AppModel(
         }
         Result.success(scan)
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     }
 
     fun edit(id: Long, issuer: String, account: String): String? = try {
@@ -308,7 +309,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /**
@@ -320,7 +321,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     fun remove(id: Long): String? = try {
@@ -328,7 +329,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /**
@@ -341,7 +342,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /** An encrypted backup (Argon2id, on [io]); the passphrase bytes are wiped afterwards. */
@@ -349,7 +350,7 @@ class AppModel(
         val v = vault ?: return Result.failure(Exception("Halite Vault is locked."))
         Result.success(withContext(io) { v.backup(passphrase) })
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     } finally {
         passphrase.fill(0)
     }
@@ -365,7 +366,7 @@ class AppModel(
     suspend fun readBackup(file: ByteArray, passphrase: ByteArray): Result<Int> = try {
         Result.success(withContext(io) { store.readBackup(file, passphrase) })
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     } finally {
         passphrase.fill(0)
     }
@@ -399,7 +400,7 @@ class AppModel(
             val v = vault ?: return Result.failure(IllegalStateException("Halite Vault is locked."))
             return Result.success(withContext(io) { store.checkBackup(file, passphrase, v) })
         } catch (e: CoreException) {
-            return Result.failure(e)
+            return Result.failure(noted(e))
         } finally {
             passphrase.fill(0)
         }
@@ -415,7 +416,7 @@ class AppModel(
             _state.update { it.copy(highlighted = added) }
             Result.success(merged)
         } catch (e: CoreException) {
-            Result.failure(e)
+            Result.failure(noted(e))
         }
     }
 
@@ -444,6 +445,16 @@ class AppModel(
             return true
         }
         return false
+    }
+
+    /**
+     * A core failure on its way to the screen: a storage failure goes to the local debug log (its
+     * kind only: the system's text doesn't cross from the core), since the screen shows only
+     * [STORAGE_FAILED]. The core's other errors are its sentences, shown as they are.
+     */
+    private fun noted(e: CoreException): CoreException {
+        if (e is CoreException.Io) log("Reading or writing the vault failed", e)
+        return e
     }
 
     companion object {
