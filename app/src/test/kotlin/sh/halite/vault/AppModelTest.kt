@@ -87,7 +87,10 @@ class AppModelTest {
             else -> BackupNeed.STALE
         }
         override fun backup(passphrase: ByteArray) = "backup".toByteArray()
+        /** Recording the backup fails with this, as the core does when its mark can't be written. */
+        var failBackupDone: CoreException? = null
         override fun backupDone() {
+            failBackupDone?.let { throw it }
             pending = false
             made = true
         }
@@ -240,6 +243,81 @@ class AppModelTest {
         m.lock()
         m.unlock()
         assertFalse(m.state.value.enrolmentChanged)
+    }
+
+    @Test fun aFirstBackupTheCoreCouldntRecordLetsThePersonOnUntilTheNextUnlock() = runTest {
+        // vault.md §6, saved or shared but not recorded: the file is done, so Done reaches
+        // Accounts with no gap line; "Last backup" and the reminder keep their recorded state.
+        val store = FakeStore()
+        val reminders = FakeReminders()
+        val logged = mutableListOf<Throwable>()
+        val m = model(store, FakeGuard(), reminders, log = { _, e -> logged += e })
+        m.setup()
+        m.addLink("otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP".toByteArray())
+        assertTrue(m.state.value.backupRequired)
+        val before = reminders.s
+
+        store.vault!!.failBackupDone = CoreException.Io("No space left on device (os error 28)")
+        assertFalse("not recorded", m.backupDone())
+        assertFalse("the gate lets the person on", m.state.value.backupRequired)
+        assertFalse("no gap line", m.state.value.backupGapShown)
+        assertEquals("the core's own state is unchanged", BackupNeed.FIRST, m.state.value.backupNeed)
+        assertEquals(before.lastBackupAt, reminders.s.lastBackupAt)
+        assertEquals(before.backedUp, reminders.s.backedUp)
+        assertNull("Settings still says No backup yet", m.lastBackupAt)
+        assertTrue(logged.single() is CoreException.Io)
+        assertTrue(AppModel.BACKUP_NOT_RECORDED.startsWith("This backup is done, but Halite Vault couldn't record it"))
+
+        // An add brings the line back, but not the gate.
+        m.addLink("otpauth://totp/Fernmail:ops?secret=KRSXG5CTMVRXEZLU".toByteArray())
+        assertTrue(m.state.value.backupGapShown)
+        assertFalse(m.state.value.backupRequired)
+
+        // Nothing was written: after a lock and unlock, the gate asks again.
+        m.lock()
+        m.unlock()
+        assertEquals(Phase.UNLOCKED, m.state.value.phase)
+        assertTrue(m.state.value.backupRequired)
+
+        // A later backup that records clears it as usual.
+        store.vault!!.failBackupDone = null
+        assertTrue(m.backupDone())
+        assertFalse(m.state.value.backupRequired)
+        assertFalse(m.state.value.backupGapShown)
+        assertEquals(1_000_000L, m.lastBackupAt)
+    }
+
+    @Test fun aLaterBackupTheCoreCouldntRecordHidesTheGapLineUntilTheAccountsChange() = runTest {
+        val store = FakeStore()
+        val reminders = FakeReminders()
+        var clock = 1_000_000L
+        val m = model(store, FakeGuard(), reminders, clock = { clock })
+        m.setup()
+        m.addLink("otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP".toByteArray())
+        assertTrue(m.backupDone())
+        m.addLink("otpauth://totp/Fernmail:ops?secret=KRSXG5CTMVRXEZLU".toByteArray())
+        assertEquals(BackupNeed.STALE, m.state.value.backupNeed)
+        assertTrue(m.state.value.backupGapShown)
+        val before = reminders.s
+
+        clock = 2_000_000L
+        store.vault!!.failBackupDone = CoreException.Io("No space left on device (os error 28)")
+        assertFalse(m.backupDone())
+        assertFalse("the gap line is hidden", m.state.value.backupGapShown)
+        assertFalse(m.state.value.backupRequired)
+        assertEquals("Settings keeps the recorded Last backup", 1_000_000L, m.lastBackupAt)
+        assertEquals(before, reminders.s)
+
+        // A delete brings it back.
+        m.remove(1)
+        assertTrue(m.state.value.backupGapShown)
+
+        // So does a lock.
+        assertFalse(m.backupDone())
+        assertFalse(m.state.value.backupGapShown)
+        m.lock()
+        m.unlock()
+        assertTrue(m.state.value.backupGapShown)
     }
 
     @Test fun aStorageFailureSaysVaultsSentenceNeverTheCoresText() = runTest {

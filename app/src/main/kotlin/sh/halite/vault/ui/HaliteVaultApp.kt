@@ -594,8 +594,8 @@ private fun Unlocked(vm: VaultHost) {
     }
 
     // The first account: a backup is required now (D30), no way around it.
-    if (state.backupNeed == BackupNeed.FIRST && route != Route.BACKUP) route = Route.BACKUP
-    BackHandler(enabled = route != Route.CODES && state.backupNeed != BackupNeed.FIRST) {
+    if (state.backupRequired && route != Route.BACKUP) route = Route.BACKUP
+    BackHandler(enabled = route != Route.CODES && !state.backupRequired) {
         route = if (route == Route.SCAN || route == Route.KEY) from else Route.CODES
     }
 
@@ -609,7 +609,7 @@ private fun Unlocked(vm: VaultHost) {
         Route.KEY -> return SetupKeyScreen(vm, onBack = { route = from }, onDone = { route = Route.CODES })
         Route.SCAN -> return ScanScreen(vm, onBack = { route = from }, onDone = { route = Route.CODES })
         Route.EDIT -> return EditScreen(vm, editing!!, onDone = { route = Route.CODES })
-        Route.BACKUP -> return BackupScreen(vm, required = state.backupNeed == BackupNeed.FIRST, onDone = { route = Route.CODES })
+        Route.BACKUP -> return BackupScreen(vm, required = state.backupRequired, onDone = { route = Route.CODES })
         Route.SETTINGS -> return SettingsScreen(
             vm,
             onBackup = { route = Route.BACKUP },
@@ -785,7 +785,7 @@ private fun Unlocked(vm: VaultHost) {
                     }
                 }
             }
-            if (state.backupNeed == BackupNeed.STALE) {
+            if (state.backupGapShown) {
                 ListItem(
                     headlineContent = { Text(sh.halite.vault.backupGap(state.notBackedUp)) },
                     trailingContent = { TextButton(onClick = { route = Route.BACKUP }) { Text("Back up") } },
@@ -1603,6 +1603,8 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
     // How the backup left (vault.md section 6, states): the screen says so, and [Done] leaves.
     var outcome by remember { mutableStateOf<sh.halite.vault.BackupOutcome?>(null) }
     var saveFailed by remember { mutableStateOf(false) }
+    // The file is done but the core couldn't record it (vault.md §6): a warning on the outcome.
+    var notRecorded by remember { mutableStateOf(false) }
     var explainBack by remember { mutableStateOf(false) }
 
     // Reminders are offered once, right after the first backup is saved, with a sentence before
@@ -1612,7 +1614,7 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
 
     fun finished(how: sh.halite.vault.BackupOutcome) {
         sh.halite.vault.BackupReminderWorker.dismiss(context)
-        vm.model.backupDone()
+        notRecorded = !vm.model.backupDone()
         pass = ""
         pass2 = ""
         file?.fill(0)
@@ -1669,6 +1671,7 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
                     Text(done.title, style = MaterialTheme.typography.titleMedium)
                     Text(done.detail)
                 }
+                if (notRecorded) WarningNote(sh.halite.vault.AppModel.BACKUP_NOT_RECORDED)
                 // vault.md §6 (DM29): once saved, why the file matters.
                 if (done is sh.halite.vault.BackupOutcome.Saved) {
                     WarningNote("Removing this phone's screen lock deletes the key to your accounts. This file and its passphrase are then the only way back.")
