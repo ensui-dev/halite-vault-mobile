@@ -1671,7 +1671,14 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
                     Text(done.title, style = MaterialTheme.typography.titleMedium)
                     Text(done.detail)
                 }
-                if (notRecorded) WarningNote(sh.halite.vault.AppModel.BACKUP_NOT_RECORDED)
+                // Its own polite live region: WarningNote merges its glyph and text into one node,
+                // which a parent's merge wouldn't take in, so TalkBack reads it after the outcome.
+                if (notRecorded) {
+                    WarningNote(
+                        sh.halite.vault.AppModel.BACKUP_NOT_RECORDED,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 // vault.md §6 (DM29): once saved, why the file matters.
                 if (done is sh.halite.vault.BackupOutcome.Saved) {
                     WarningNote("Removing this phone's screen lock deletes the key to your accounts. This file and its passphrase are then the only way back.")
