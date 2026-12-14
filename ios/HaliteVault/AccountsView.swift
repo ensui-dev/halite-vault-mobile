@@ -124,7 +124,7 @@ struct AccountsView: View {
 
     /// The required backup starts once nothing else is on screen (the Add sheet has closed).
     private func checkRequiredBackup() {
-        if model.backupNeed == .first && !adding && !backingUp { requiredBackup = true }
+        if model.requiredBackupDue && !adding && !backingUp { requiredBackup = true }
     }
 }
 
@@ -159,7 +159,7 @@ struct AccountsList: View {
                 Section { biometryBanner }
                     .onAppear { model.biometryWarningShown() }
             }
-            if model.backupNeed == .stale {
+            if model.backupGapShown {
                 Section { staleBanner }
             }
             if !model.accounts.isEmpty {

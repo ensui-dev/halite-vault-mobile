@@ -169,6 +169,12 @@ public enum BackupOutcome: Equatable, Sendable {
     }
 }
 
+/// §6 (ux/mobile 8914afd): the file left the app, but the vault couldn't record the backup. A
+/// warning under the outcome's detail; Done works as usual, with no Try again.
+public enum BackupNotRecorded {
+    public static let text = "This backup is done, but Halite Vault couldn't record it, so it may still say your accounts aren't backed up. If this keeps happening, check that this iPhone has free space and restart it."
+}
+
 /// §6 (ux/mobile 33fdc21): what a failed save says, never the system's text. Two named reasons, only
 /// when the system reports exactly that (no space; no permission to write there); anything else gets
 /// the default line. nil: the person cancelled the save panel or the share sheet, so nothing shows.

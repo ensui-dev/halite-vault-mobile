@@ -429,6 +429,118 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(m.addLink(Data(github.utf8)), "This account is already in Halite Vault.")
     }
 
+    /// Makes the vault's folder and files read-only, so saving fails as a full disk would.
+    func readOnly(_ on: Bool) throws {
+        let fm = FileManager.default
+        for f in try fm.contentsOfDirectory(atPath: dir) {
+            try fm.setAttributes([.posixPermissions: on ? 0o400 : 0o600], ofItemAtPath: dir + "/" + f)
+        }
+        try fm.setAttributes([.posixPermissions: on ? 0o500 : 0o700], ofItemAtPath: dir)
+    }
+
+    func testAStorageFailureShowsOurSentenceNeverTheCores() async throws {
+        let core = "Permission denied (os error 13): /private/var/mobile/vault.bin"
+        XCTAssertEqual(describe(CoreError.Io(message: core)), StorageFailure.text)
+
+        let m = model()
+        await m.setup()
+        try readOnly(true)
+        defer { try? readOnly(false) }
+        let message = m.addLink(Data(github.utf8))
+        XCTAssertEqual(message, StorageFailure.text)
+        XCTAssertFalse(message!.contains("os error"), message!)
+        XCTAssertFalse(message!.contains(dir), message!)
+    }
+
+    /// Recording a backup fails as a full disk would, the recorded state unchanged: the "backup
+    /// made" marker is read-only, or before the first backup, a folder takes its place.
+    func recordingFails(_ on: Bool) throws {
+        let fm = FileManager.default
+        let marker = dir + "/.backup-made"
+        var folder: ObjCBool = false
+        let exists = fm.fileExists(atPath: marker, isDirectory: &folder)
+        if folder.boolValue {
+            if !on { try fm.removeItem(atPath: marker) }
+        } else if exists {
+            try fm.setAttributes([.posixPermissions: on ? 0o400 : 0o600], ofItemAtPath: marker)
+        } else if on {
+            try fm.createDirectory(atPath: marker, withIntermediateDirectories: false)
+        }
+    }
+
+    func testAFirstBackupTheVaultCouldntRecordPassesTheGateUntilLock() async throws {
+        let m = model()
+        await m.setup()
+        m.addLink(Data(github.utf8))
+        XCTAssertTrue(m.requiredBackupDue)
+        _ = try await m.backup(passphrase: Data("correct horse battery".utf8))
+        try recordingFails(true)
+        XCTAssertFalse(m.backupDone())
+        // Settings keeps the recorded state: no backup yet, and the vault still asks for one.
+        XCTAssertNil(m.lastBackupAt)
+        XCTAssertEqual(m.backupNeed, .first)
+        XCTAssertFalse(m.backupGapShown)
+        // Done reaches Accounts, and the gate stays passed until lock, even after a change; the
+        // gap line comes back on that change, counting by the recorded state (none backed up).
+        XCTAssertFalse(m.requiredBackupDue)
+        m.addLink(Data(bank.utf8))
+        m.tick()
+        XCTAssertFalse(m.requiredBackupDue)
+        XCTAssertEqual(m.backupNeed, .first)
+        XCTAssertTrue(m.backupGapShown)
+        XCTAssertEqual(Backup.staleSentence(notBackedUp: m.notBackedUp), "2 accounts aren't in your backup yet.")
+        // After lock and unlock, or on the next launch, it asks again.
+        m.lock()
+        await m.unlock()
+        XCTAssertTrue(m.requiredBackupDue)
+        let launched = model()
+        await launched.unlock()
+        XCTAssertTrue(launched.requiredBackupDue)
+
+        // Recorded this time: nothing is due.
+        try recordingFails(false)
+        _ = try await m.backup(passphrase: Data("correct horse battery".utf8))
+        XCTAssertTrue(m.backupDone())
+        XCTAssertNotNil(m.lastBackupAt)
+        XCTAssertFalse(m.requiredBackupDue)
+    }
+
+    func testALaterBackupTheVaultCouldntRecordHidesTheGapLineUntilTheAccountsChange() async throws {
+        let m = model()
+        await m.setup()
+        m.addLink(Data(github.utf8))
+        _ = try await m.backup(passphrase: Data("correct horse battery".utf8))
+        XCTAssertTrue(m.backupDone())
+        let recorded = m.lastBackupAt
+        m.addLink(Data(bank.utf8))
+        XCTAssertEqual(m.backupNeed, .stale)
+        XCTAssertTrue(m.backupGapShown)
+
+        clock += 86_400
+        _ = try await m.backup(passphrase: Data("correct horse battery".utf8))
+        try recordingFails(true)
+        XCTAssertFalse(m.backupDone())
+        // No gap line for the rest of the session; Settings keeps the recorded state.
+        XCTAssertFalse(m.backupGapShown)
+        m.tick()
+        XCTAssertFalse(m.backupGapShown)
+        XCTAssertEqual(m.lastBackupAt, recorded)
+        XCTAssertEqual(m.backupNeed, .stale)
+        XCTAssertEqual(m.notBackedUp, 1)
+        // The line comes back as soon as the accounts change ...
+        XCTAssertNil(m.addLink(Data("otpauth://totp/Mail:me?secret=GEZDGNBVGY3TQOJQ&issuer=Mail".utf8)))
+        XCTAssertTrue(m.backupGapShown)
+
+        // ... or on lock.
+        _ = try await m.backup(passphrase: Data("correct horse battery".utf8))
+        XCTAssertFalse(m.backupDone())
+        XCTAssertFalse(m.backupGapShown)
+        m.lock()
+        await m.unlock()
+        XCTAssertTrue(m.backupGapShown)
+        try recordingFails(false)
+    }
+
     func testCheckBackupComparesWithoutChangingAnything() async throws {
         let m = model()
         await m.setup()

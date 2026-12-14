@@ -29,3 +29,6 @@ xcodebuild build-for-testing "${X[@]}"
 xcodebuild test-without-building "${X[@]}" -only-testing:HaliteVaultUITests/VaultFlowUITests/testA_SetUpAddAnAccountBackUpLockAndUnlock
 xcrun simctl uninstall "$D" sh.halite.vault
 xcodebuild test-without-building "${X[@]}" -only-testing:HaliteVaultUITests/VaultFlowUITests/testB_RestoreOnAFreshInstall
+xcrun simctl uninstall "$D" sh.halite.vault
+xcodebuild test-without-building "${X[@]}" -only-testing:HaliteVaultUITests/VaultFlowUITests/testC_ABackupTheVaultCouldntRecord
+xcrun simctl uninstall "$D" sh.halite.vault

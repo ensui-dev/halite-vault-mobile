@@ -17,6 +17,8 @@ struct BackupView: View {
     @State private var error: String?
     @State private var saveFailed = false
     @State private var outcome: BackupOutcome?
+    /// The file left the app but the vault couldn't record it (§6: a warning under the outcome).
+    @State private var notRecorded = false
     @State private var exporting = false
     @State private var document: BackupDocument?
     @State private var confirmingDelete = false
@@ -199,12 +201,13 @@ struct BackupView: View {
 
     /// The backup left the app: the vault records it, and the passphrase is forgotten.
     private func left(_ how: BackupOutcome) {
-        model.backupDone()
+        notRecorded = !model.backupDone()
         form.clear()
         saveFailed = false
         error = nil
         outcome = how
-        AccessibilityNotification.Announcement("\(how.title). \(how.detail)").post()
+        let said = "\(how.title). \(how.detail)"
+        AccessibilityNotification.Announcement(notRecorded ? "\(said) \(BackupNotRecorded.text)" : said).post()
     }
 
     // MARK: The outcome
@@ -216,8 +219,11 @@ struct BackupView: View {
                 Text(outcome.detail).font(HaliteType.body).foregroundStyle(colors.textMuted)
             }
             .accessibilityElement(children: .combine)
+            if notRecorded {
+                WarningLine(text: BackupNotRecorded.text).accessibilityIdentifier("backup-not-recorded")
+            }
             if case .saved = outcome {
-                PasscodeWarning(text: "Removing this iPhone's passcode deletes the key to your accounts. This file and its passphrase are then the only way back.")
+                WarningLine(text: "Removing this iPhone's passcode deletes the key to your accounts. This file and its passphrase are then the only way back.")
             }
             Spacer()
             Button { done() } label: { Text("Done").frame(maxWidth: .infinity) }
@@ -228,8 +234,9 @@ struct BackupView: View {
     }
 }
 
-/// DM29's warning (pattern 17 style): removing the passcode loses the key.
-struct PasscodeWarning: View {
+/// A warning line (pattern 17 style): the warning colour and glyph, the text in the default colour.
+/// DM29's passcode warning, and §6's backup not recorded.
+struct WarningLine: View {
     let text: String
     @Environment(\.haliteColors) private var colors
 
