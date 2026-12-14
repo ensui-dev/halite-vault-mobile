@@ -27,6 +27,10 @@ data class UiState(
     val next: Map<Long, CodeInfo> = emptyMap(),
     val query: String = "",
     val backupNeed: BackupNeed = BackupNeed.NONE,
+    /** The first backup is required now (D30): the backup screen, with no way around it. */
+    val backupRequired: Boolean = false,
+    /** Accounts' line about what isn't in the backup yet (vault.md §4). */
+    val backupGapShown: Boolean = false,
     /** Accounts added since the last backup (the banner's count). */
     val notBackedUp: Int = 0,
     /** Accounts in the vault (the list may be filtered by the search). */
@@ -77,6 +81,17 @@ class AppModel(
     private val log: (String, Throwable) -> Unit = { what, e -> android.util.Log.w("HaliteVault", what, e) },
 ) {
     private var vault: OpenVault? = null
+
+    /*
+     * A backup file was made in this unlocked session but the core couldn't record it (vault.md
+     * §6, saved or shared but not recorded). Memory only; nothing is written, and "Last backup"
+     * and the reminder keep their recorded state.
+     * - [gatePassed]: the first-backup gate doesn't ask again until the vault locks.
+     * - [gapHiddenFor]: Accounts' backup-gap line stays hidden while the accounts are these;
+     *   any change (add, edit, delete) or a lock brings it back.
+     */
+    private var gatePassed = false
+    private var gapHiddenFor: List<AccountInfo>? = null
     private var leftAt: Long? = null
 
     private val _state = MutableStateFlow(UiState(phase = if (store.exists()) Phase.LOCKED else Phase.SETUP))
@@ -86,6 +101,7 @@ class AppModel(
         val v = vault ?: return
         val all = v.accounts("")
         val need = v.backupNeed()
+        if (gapHiddenFor != null && gapHiddenFor != all) gapHiddenFor = null
         val seconds = now() / 1000
         val codes = v.codes(seconds).associateBy { c -> c.id.toLong() }
         // Codes ending within NEXT_CODE_SECONDS: the next window starts by then and lasts at
@@ -100,6 +116,9 @@ class AppModel(
                 codes = codes,
                 next = next,
                 backupNeed = need,
+                backupRequired = need == BackupNeed.FIRST && !gatePassed,
+                backupGapShown = gapHiddenFor == null &&
+                    (need == BackupNeed.STALE || (need == BackupNeed.FIRST && gatePassed)),
             )
         }
         // What the locked-vault reminder check needs (DM9): no names, just whether and how many.
@@ -153,6 +172,7 @@ class AppModel(
 
     private fun opened(v: OpenVault) {
         vault = v
+        forgetUnrecorded()
         _state.update { UiState(phase = Phase.UNLOCKED) }
         refresh()
     }
@@ -162,16 +182,17 @@ class AppModel(
      * sentence (vault.md §2: no system error text is ever shown; the details go to the log).
      */
     private fun failed(e: Throwable, unexpected: String?) {
-        val shown = unexpected != null && e !is CoreException && e !is CancelledException &&
+        val ours = unexpected != null && e !is CoreException && e !is CancelledException &&
             e !is NoScreenLockException && e !is KeyInvalidatedException && e !is NoKeyException
-        if (shown) log(if (unexpected == UNLOCK_FAILED) "Unlock failed" else "Setting up the key failed", e)
+        if (ours) log(if (unexpected == UNLOCK_FAILED) "Unlock failed" else "Setting up the key failed", e)
+        if (e is CoreException) noted(e)
         _state.update {
             when (e) {
                 is CancelledException -> it.copy(busy = false, status = null)
                 is NoScreenLockException -> it.copy(busy = false, status = null, noScreenLock = true)
                 // The key-lost screen says why in pattern 17's words; nothing carries on to Restore.
                 is KeyInvalidatedException, is NoKeyException -> it.copy(busy = false, phase = Phase.KEY_LOST, status = null)
-                else -> it.copy(busy = false, status = if (shown) unexpected else e.message ?: e.toString())
+                else -> it.copy(busy = false, status = if (ours) unexpected else shown(e) ?: e.toString())
             }
         }
     }
@@ -259,6 +280,7 @@ class AppModel(
     private fun lock(afterAway: Boolean, byHand: Boolean = false) {
         vault?.lock()
         vault = null
+        forgetUnrecorded()
         _state.value = UiState(
             phase = if (store.exists()) Phase.LOCKED else Phase.SETUP,
             lockedAfterAway = afterAway,
@@ -285,7 +307,7 @@ class AppModel(
         _state.update { it.copy(highlighted = setOf(id)) }
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     } finally {
         link.fill(0)
     }
@@ -300,7 +322,7 @@ class AppModel(
         }
         Result.success(scan)
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     }
 
     fun edit(id: Long, issuer: String, account: String): String? = try {
@@ -308,7 +330,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /**
@@ -320,7 +342,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     fun remove(id: Long): String? = try {
@@ -328,7 +350,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /**
@@ -341,7 +363,7 @@ class AppModel(
         refresh()
         null
     } catch (e: CoreException) {
-        e.message
+        shown(noted(e))
     }
 
     /** An encrypted backup (Argon2id, on [io]); the passphrase bytes are wiped afterwards. */
@@ -349,23 +371,39 @@ class AppModel(
         val v = vault ?: return Result.failure(Exception("Halite Vault is locked."))
         Result.success(withContext(io) { v.backup(passphrase) })
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     } finally {
         passphrase.fill(0)
     }
 
-    /** The backup file is safely saved. */
-    fun backupDone() {
-        vault?.backupDone()
+    /**
+     * The backup file is safely saved: the core records it, and the reminder starts again.
+     * Returns false if the core couldn't record it (vault.md §6, saved or shared but not
+     * recorded): the file is done, so the gate lets the person on and Accounts' gap line is
+     * hidden, but "Last backup" and the reminder keep their recorded state. The failure goes to
+     * the local log.
+     */
+    fun backupDone(): Boolean {
+        val v = vault ?: return false
+        try {
+            v.backupDone()
+        } catch (e: CoreException) {
+            noted(e)
+            gatePassed = true
+            gapHiddenFor = v.accounts("")
+            refresh()
+            return false
+        }
         backedUpNow()
         refresh()
+        return true
     }
 
     /** Restore, step 1: reads the backup (Argon2id). Returns how many accounts it holds. */
     suspend fun readBackup(file: ByteArray, passphrase: ByteArray): Result<Int> = try {
         Result.success(withContext(io) { store.readBackup(file, passphrase) })
     } catch (e: CoreException) {
-        Result.failure(e)
+        Result.failure(noted(e))
     } finally {
         passphrase.fill(0)
     }
@@ -399,7 +437,7 @@ class AppModel(
             val v = vault ?: return Result.failure(IllegalStateException("Halite Vault is locked."))
             return Result.success(withContext(io) { store.checkBackup(file, passphrase, v) })
         } catch (e: CoreException) {
-            return Result.failure(e)
+            return Result.failure(noted(e))
         } finally {
             passphrase.fill(0)
         }
@@ -415,7 +453,7 @@ class AppModel(
             _state.update { it.copy(highlighted = added) }
             Result.success(merged)
         } catch (e: CoreException) {
-            Result.failure(e)
+            Result.failure(noted(e))
         }
     }
 
@@ -446,7 +484,26 @@ class AppModel(
         return false
     }
 
+    /** Forgets an unrecorded backup (on lock, and on each unlock or new vault). */
+    private fun forgetUnrecorded() {
+        gatePassed = false
+        gapHiddenFor = null
+    }
+
+    /**
+     * A core failure on its way to the screen: a storage failure goes to the local debug log (its
+     * kind only: the system's text doesn't cross from the core), since the screen shows only
+     * [STORAGE_FAILED]. The core's other errors are its sentences, shown as they are.
+     */
+    private fun noted(e: CoreException): CoreException {
+        if (e is CoreException.Io) log("Reading or writing the vault failed", e)
+        return e
+    }
+
     companion object {
+        /** The backup file is done but the core couldn't record it (vault.md §6). A warning, not an error. */
+        const val BACKUP_NOT_RECORDED = "This backup is done, but Halite Vault couldn't record it, so it may still say your accounts aren't backed up. If this keeps happening, check that this phone has free space and restart it."
+
         /**
          * Unlocking failed for any reason but a cancel, key lost or the core's sentence: the
          * prompt's errors (failed, lockout) or the Keystore decrypting nothing (vault.md §2).

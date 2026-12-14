@@ -68,7 +68,11 @@ class AppModelTest {
             return id
         }
         override fun scanFrame(luma: ByteArray, width: Int, height: Int, rowStride: Int): Scan = Scan.Nothing
-        override fun edit(id: Long, issuer: String, account: String) {}
+        /** The next change fails with this, as the core does when the vault file can't be written. */
+        var failChange: CoreException? = null
+        override fun edit(id: Long, issuer: String, account: String) {
+            failChange?.let { throw it }
+        }
         override fun setWebsite(id: Long, website: String) {
             if (website.contains(' ')) throw CoreException.InvalidEdit("Enter a website like github.com.")
             val i = items.indexOfFirst { it.id.toLong() == id }
@@ -83,7 +87,10 @@ class AppModelTest {
             else -> BackupNeed.STALE
         }
         override fun backup(passphrase: ByteArray) = "backup".toByteArray()
+        /** Recording the backup fails with this, as the core does when its mark can't be written. */
+        var failBackupDone: CoreException? = null
         override fun backupDone() {
+            failBackupDone?.let { throw it }
             pending = false
             made = true
         }
@@ -104,7 +111,10 @@ class AppModelTest {
             key = dataKey.copyOf()
             return FakeVault(dataKey.copyOf()).also { vault = it }
         }
+        /** Opening fails with this, as the core does when the vault file can't be read. */
+        var failOpen: CoreException? = null
         override fun open(dataKey: ByteArray): OpenVault {
+            failOpen?.let { throw it }
             require(dataKey.contentEquals(key)) { "wrong key" }
             return vault!!.also { it.locked = false }
         }
@@ -233,6 +243,115 @@ class AppModelTest {
         m.lock()
         m.unlock()
         assertFalse(m.state.value.enrolmentChanged)
+    }
+
+    @Test fun aFirstBackupTheCoreCouldntRecordLetsThePersonOnUntilTheNextUnlock() = runTest {
+        // vault.md §6, saved or shared but not recorded: the file is done, so Done reaches
+        // Accounts with no gap line; "Last backup" and the reminder keep their recorded state.
+        val store = FakeStore()
+        val reminders = FakeReminders()
+        val logged = mutableListOf<Throwable>()
+        val m = model(store, FakeGuard(), reminders, log = { _, e -> logged += e })
+        m.setup()
+        m.addLink("otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP".toByteArray())
+        assertTrue(m.state.value.backupRequired)
+        val before = reminders.s
+
+        store.vault!!.failBackupDone = CoreException.Io("No space left on device (os error 28)")
+        assertFalse("not recorded", m.backupDone())
+        assertFalse("the gate lets the person on", m.state.value.backupRequired)
+        assertFalse("no gap line", m.state.value.backupGapShown)
+        assertEquals("the core's own state is unchanged", BackupNeed.FIRST, m.state.value.backupNeed)
+        assertEquals(before.lastBackupAt, reminders.s.lastBackupAt)
+        assertEquals(before.backedUp, reminders.s.backedUp)
+        assertNull("Settings still says No backup yet", m.lastBackupAt)
+        assertTrue(logged.single() is CoreException.Io)
+        assertTrue(AppModel.BACKUP_NOT_RECORDED.startsWith("This backup is done, but Halite Vault couldn't record it"))
+
+        // An add brings the line back, but not the gate.
+        m.addLink("otpauth://totp/Fernmail:ops?secret=KRSXG5CTMVRXEZLU".toByteArray())
+        assertTrue(m.state.value.backupGapShown)
+        assertFalse(m.state.value.backupRequired)
+
+        // Nothing was written: after a lock and unlock, the gate asks again.
+        m.lock()
+        m.unlock()
+        assertEquals(Phase.UNLOCKED, m.state.value.phase)
+        assertTrue(m.state.value.backupRequired)
+
+        // A later backup that records clears it as usual.
+        store.vault!!.failBackupDone = null
+        assertTrue(m.backupDone())
+        assertFalse(m.state.value.backupRequired)
+        assertFalse(m.state.value.backupGapShown)
+        assertEquals(1_000_000L, m.lastBackupAt)
+    }
+
+    @Test fun aLaterBackupTheCoreCouldntRecordHidesTheGapLineUntilTheAccountsChange() = runTest {
+        val store = FakeStore()
+        val reminders = FakeReminders()
+        var clock = 1_000_000L
+        val m = model(store, FakeGuard(), reminders, clock = { clock })
+        m.setup()
+        m.addLink("otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP".toByteArray())
+        assertTrue(m.backupDone())
+        m.addLink("otpauth://totp/Fernmail:ops?secret=KRSXG5CTMVRXEZLU".toByteArray())
+        assertEquals(BackupNeed.STALE, m.state.value.backupNeed)
+        assertTrue(m.state.value.backupGapShown)
+        val before = reminders.s
+
+        clock = 2_000_000L
+        store.vault!!.failBackupDone = CoreException.Io("No space left on device (os error 28)")
+        assertFalse(m.backupDone())
+        assertFalse("the gap line is hidden", m.state.value.backupGapShown)
+        assertFalse(m.state.value.backupRequired)
+        assertEquals("Settings keeps the recorded Last backup", 1_000_000L, m.lastBackupAt)
+        assertEquals(before, reminders.s)
+
+        // A delete brings it back.
+        m.remove(1)
+        assertTrue(m.state.value.backupGapShown)
+
+        // So does a lock.
+        assertFalse(m.backupDone())
+        assertFalse(m.state.value.backupGapShown)
+        m.lock()
+        m.unlock()
+        assertTrue(m.state.value.backupGapShown)
+    }
+
+    @Test fun aStorageFailureSaysVaultsSentenceNeverTheCoresText() = runTest {
+        // vault.md, storage errors: the core's storage failure, on unlock or on a change, shows
+        // Vault's sentence; whatever text the error carries stays off the screen.
+        val store = FakeStore()
+        val logged = mutableListOf<Throwable>()
+        val m = model(store, FakeGuard(), log = { _, e -> logged += e })
+        m.setup()
+        m.addLink("otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP".toByteArray())
+        val systemText = "Permission denied (os error 13)"
+
+        store.vault!!.failChange = CoreException.Io(systemText)
+        val said = m.edit(1, "GitHub", "me")
+        assertEquals(STORAGE_FAILED, said)
+        assertFalse(said!!.contains("os error"))
+        assertEquals(Phase.UNLOCKED, m.state.value.phase)
+        assertEquals("the failure goes to the log", 1, logged.size)
+        assertTrue(logged.single() is CoreException.Io)
+
+        store.vault!!.failChange = null
+        m.lock()
+        store.failOpen = CoreException.Io(systemText)
+        m.unlock()
+        assertEquals(Phase.LOCKED, m.state.value.phase)
+        assertEquals(STORAGE_FAILED, m.state.value.status)
+        assertFalse(m.state.value.status!!.contains("os error"))
+        assertEquals(2, logged.size)
+
+        // A failure the screens get as a Result says the same through shown().
+        assertEquals(STORAGE_FAILED, shown(CoreException.Io(systemText)))
+        // The core's other errors are its sentences, shown as they are.
+        assertEquals("That passphrase doesn't open this backup.", shown(CoreException.WrongPassphrase("That passphrase doesn't open this backup.")))
+        assertEquals("Damaged.", shown(CoreException.Storage("Damaged.")))
     }
 
     @Test fun anUnlockThatFailsSaysVaultsSentenceNeverTheSystemsText() = runTest {

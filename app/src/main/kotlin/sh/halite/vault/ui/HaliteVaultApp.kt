@@ -49,6 +49,7 @@ import androidx.compose.material3.SegmentedButton
 import sh.halite.ui.HaliteIcons
 import sh.halite.vault.Countdown
 import sh.halite.vault.SetupKey
+import sh.halite.vault.shown
 import sh.halite.ui.licences.HaliteLicences
 import sh.halite.ui.licences.LicenceText
 import sh.halite.ui.licences.LicencesList
@@ -535,13 +536,13 @@ private fun RestoreScreen(vm: VaultHost, merging: Boolean = false, onDone: () ->
                     scope.launch {
                         val read = vm.model.readBackup(file!!, passphrase.toByteArray())
                         // The core's sentences, as written ("That passphrase doesn't open this backup.", …).
-                        read.onFailure { error = it.message; showHint = hint.failed(it) }
+                        read.onFailure { error = shown(it); showHint = hint.failed(it) }
                         read.onSuccess { count ->
                             passphrase = ""
                             if (merging) {
                                 vm.model.mergeRestored()
                                     .onSuccess { merged = it.sentence() }
-                                    .onFailure { error = it.message }
+                                    .onFailure { error = shown(it) }
                             } else {
                                 vm.model.restore(count)
                             }
@@ -593,8 +594,8 @@ private fun Unlocked(vm: VaultHost) {
     }
 
     // The first account: a backup is required now (D30), no way around it.
-    if (state.backupNeed == BackupNeed.FIRST && route != Route.BACKUP) route = Route.BACKUP
-    BackHandler(enabled = route != Route.CODES && state.backupNeed != BackupNeed.FIRST) {
+    if (state.backupRequired && route != Route.BACKUP) route = Route.BACKUP
+    BackHandler(enabled = route != Route.CODES && !state.backupRequired) {
         route = if (route == Route.SCAN || route == Route.KEY) from else Route.CODES
     }
 
@@ -608,7 +609,7 @@ private fun Unlocked(vm: VaultHost) {
         Route.KEY -> return SetupKeyScreen(vm, onBack = { route = from }, onDone = { route = Route.CODES })
         Route.SCAN -> return ScanScreen(vm, onBack = { route = from }, onDone = { route = Route.CODES })
         Route.EDIT -> return EditScreen(vm, editing!!, onDone = { route = Route.CODES })
-        Route.BACKUP -> return BackupScreen(vm, required = state.backupNeed == BackupNeed.FIRST, onDone = { route = Route.CODES })
+        Route.BACKUP -> return BackupScreen(vm, required = state.backupRequired, onDone = { route = Route.CODES })
         Route.SETTINGS -> return SettingsScreen(
             vm,
             onBackup = { route = Route.BACKUP },
@@ -784,7 +785,7 @@ private fun Unlocked(vm: VaultHost) {
                     }
                 }
             }
-            if (state.backupNeed == BackupNeed.STALE) {
+            if (state.backupGapShown) {
                 ListItem(
                     headlineContent = { Text(sh.halite.vault.backupGap(state.notBackedUp)) },
                     trailingContent = { TextButton(onClick = { route = Route.BACKUP }) { Text("Back up") } },
@@ -1351,7 +1352,7 @@ private fun CameraScanner(vm: VaultHost, camera: Boolean, onBack: () -> Unit, on
                         val scan = result.getOrNull()
                         val show = scan?.let { notice.frame(it, android.os.SystemClock.elapsedRealtime()) } ?: false
                         main.post {
-                            result.onFailure { e -> error = e.message }
+                            result.onFailure { e -> error = shown(e) }
                             notASetupCode = show
                             if (scan is sh.halite.vault.Scan.Added) onDone()
                         }
@@ -1602,6 +1603,8 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
     // How the backup left (vault.md section 6, states): the screen says so, and [Done] leaves.
     var outcome by remember { mutableStateOf<sh.halite.vault.BackupOutcome?>(null) }
     var saveFailed by remember { mutableStateOf(false) }
+    // The file is done but the core couldn't record it (vault.md §6): a warning on the outcome.
+    var notRecorded by remember { mutableStateOf(false) }
     var explainBack by remember { mutableStateOf(false) }
 
     // Reminders are offered once, right after the first backup is saved, with a sentence before
@@ -1611,7 +1614,7 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
 
     fun finished(how: sh.halite.vault.BackupOutcome) {
         sh.halite.vault.BackupReminderWorker.dismiss(context)
-        vm.model.backupDone()
+        notRecorded = !vm.model.backupDone()
         pass = ""
         pass2 = ""
         file?.fill(0)
@@ -1656,7 +1659,7 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
         scope.launch {
             val made = vm.model.backup(pass.toByteArray())
             working = false
-            made.onFailure { error = it.message }.onSuccess { file = it; then(it) }
+            made.onFailure { error = shown(it) }.onSuccess { file = it; then(it) }
         }
     }
 
@@ -1667,6 +1670,14 @@ private fun BackupScreen(vm: VaultHost, required: Boolean, onDone: () -> Unit) {
                 Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                     Text(done.title, style = MaterialTheme.typography.titleMedium)
                     Text(done.detail)
+                }
+                // Its own polite live region: WarningNote merges its glyph and text into one node,
+                // which a parent's merge wouldn't take in, so TalkBack reads it after the outcome.
+                if (notRecorded) {
+                    WarningNote(
+                        sh.halite.vault.AppModel.BACKUP_NOT_RECORDED,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
                 // vault.md §6 (DM29): once saved, why the file matters.
                 if (done is sh.halite.vault.BackupOutcome.Saved) {
@@ -1872,7 +1883,7 @@ private fun CheckBackupScreen(vm: VaultHost, onBackup: () -> Unit, onDone: () ->
                     scope.launch {
                         vm.model.checkBackup(file!!, passphrase.toByteArray())
                             .onSuccess { passphrase = ""; result = it }
-                            .onFailure { error = it.message; showHint = hint.failed(it) }
+                            .onFailure { error = shown(it); showHint = hint.failed(it) }
                         working = false
                     }
                 },
